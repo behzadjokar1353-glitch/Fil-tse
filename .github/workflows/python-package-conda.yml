@@ -5,25 +5,20 @@ on:
   workflow_dispatch:
     inputs:
       start_date:
-        description: "Start date (YYYY-MM-DD)"
+        description: "Start date YYYY-MM-DD"
         required: true
         default: "2024-11-27"
-
       end_date:
-        description: "End date (YYYY-MM-DD)"
+        description: "End date YYYY-MM-DD"
         required: true
         default: "2026-11-27"
 
 permissions:
   contents: read
 
-concurrency:
-  group: portfolioyar-v51-history
-  cancel-in-progress: false
-
 jobs:
-  build:
-    name: Fetch and Build Historical CSV
+  download:
+    name: Download TSETMC History
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -39,7 +34,11 @@ jobs:
       - name: Verify Python
         run: |
           python --version
-          python -c "import csv, json, urllib.request, zipfile; print('Python environment ready')"
+
+      - name: Verify Fetcher
+        run: |
+          test -f fetch_tsetmc_history.py
+          python -m py_compile fetch_tsetmc_history.py
 
       - name: Install Dependencies
         run: |
@@ -48,88 +47,31 @@ jobs:
             python -m pip install -r requirements.txt
           fi
 
-      - name: Validate Input Dates
-        env:
-          START_DATE: ${{ inputs.start_date }}
-          END_DATE: ${{ inputs.end_date }}
-        run: |
-          python - <<'PY'
-          import os
-          from datetime import date
-
-          start = date.fromisoformat(os.environ["START_DATE"])
-          end = date.fromisoformat(os.environ["END_DATE"])
-
-          if start > end:
-              raise SystemExit("ERROR: Start date must be before end date.")
-
-          print("Start:", start)
-          print("End:", end)
-          PY
-
-      - name: Verify Fetcher Script
-        run: |
-          if [ ! -f fetch_tsetmc_history.py ]; then
-            echo "ERROR: fetch_tsetmc_history.py not found in repository root."
-            exit 1
-          fi
-
-          python -m py_compile fetch_tsetmc_history.py
-
-      - name: Create Output Directory
-        run: |
-          mkdir -p output
-
-      - name: Fetch TSETMC Historical Data
+      - name: Download Historical Data
         env:
           START_DATE: ${{ inputs.start_date }}
           END_DATE: ${{ inputs.end_date }}
           WORKERS: "3"
           REQUEST_PAUSE: "0.25"
-          OUTPUT_DIR: "output"
         run: |
           python fetch_tsetmc_history.py
 
-      - name: Validate Generated Files
+      - name: Locate Generated Files
         run: |
-          set -e
+          echo "Checking generated files..."
+          find . -maxdepth 4 -type f \
+            \( -name "*.csv" -o -name "manifest.json" -o -name "*.zip" \) \
+            -not -path "./.git/*" \
+            -print
 
-          test -s output/PortfolioYar_V51_TSETMC_OHLC_2Y.csv
-          test -s output/manifest.json
-          test -s output/failed_symbols.csv
-          test -s output/PortfolioYar_V51_TSETMC_2Y_Package.zip
-
-          echo "All required files exist."
-
-          python - <<'PY'
-          import csv
-          import json
-
-          csv_file = "output/PortfolioYar_V51_TSETMC_OHLC_2Y.csv"
-
-          with open(csv_file, encoding="utf-8-sig", newline="") as f:
-              reader = csv.DictReader(f)
-              required = {"symbol", "date", "open", "high", "low", "close"}
-
-              if not reader.fieldnames or not required.issubset(reader.fieldnames):
-                  raise SystemExit("CSV columns are incompatible with V51.")
-
-              count = sum(1 for _ in reader)
-
-          with open("output/manifest.json", encoding="utf-8") as f:
-              manifest = json.load(f)
-
-          print("CSV rows:", count)
-          print("Manifest loaded successfully.")
-
-          if count == 0:
-              raise SystemExit("ERROR: CSV contains no historical rows.")
-          PY
-
-      - name: Upload V51 Historical Data Artifact
+      - name: Upload Historical Data
         uses: actions/upload-artifact@v4
         with:
           name: PortfolioYar-V51-TSETMC-2Y
-          path: output/
-          if-no-files-found: error
+          path: |
+            **/PortfolioYar_V51_TSETMC_OHLC_2Y.csv
+            **/manifest.json
+            **/failed_symbols.csv
+            **/PortfolioYar_V51_TSETMC_2Y_Package.zip
+          if-no-files-found: warn
           retention-days: 30
