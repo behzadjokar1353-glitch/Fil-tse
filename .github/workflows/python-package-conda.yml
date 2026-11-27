@@ -1,48 +1,86 @@
 
-name: Build PortfolioYar V51 TSETMC History
+name: PortfolioYar V51 - TSETMC Historical Data
 
 on:
   workflow_dispatch:
     inputs:
       start_date:
-        description: "Start date (Gregorian YYYY-MM-DD)"
+        description: "Start date (YYYY-MM-DD)"
         required: true
         default: "2024-11-27"
+
       end_date:
-        description: "End date (Gregorian YYYY-MM-DD)"
+        description: "End date (YYYY-MM-DD)"
         required: true
         default: "2026-11-27"
 
 permissions:
   contents: read
 
+concurrency:
+  group: portfolioyar-v51-history
+  cancel-in-progress: false
+
 jobs:
-  download:
-    name: Download historical market data
+  build:
+    name: Fetch and Build Historical CSV
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
-      - name: Get repository source
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
 
-      - name: Check Python
+      - name: Verify Python
         run: |
           python --version
-          python -c "import urllib.request, json, csv, zipfile; print('Python modules OK')"
+          python -c "import csv, json, urllib.request, zipfile; print('Python environment ready')"
 
-      - name: Check required script
+      - name: Install Dependencies
         run: |
-          test -f fetch_tsetmc_history.py
-          echo "Fetcher script found."
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
 
-      - name: Download TSETMC history and create V51 files
+      - name: Validate Input Dates
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+
+          start = date.fromisoformat(os.environ["START_DATE"])
+          end = date.fromisoformat(os.environ["END_DATE"])
+
+          if start > end:
+              raise SystemExit("ERROR: Start date must be before end date.")
+
+          print("Start:", start)
+          print("End:", end)
+          PY
+
+      - name: Verify Fetcher Script
+        run: |
+          if [ ! -f fetch_tsetmc_history.py ]; then
+            echo "ERROR: fetch_tsetmc_history.py not found in repository root."
+            exit 1
+          fi
+
+          python -m py_compile fetch_tsetmc_history.py
+
+      - name: Create Output Directory
+        run: |
+          mkdir -p output
+
+      - name: Fetch TSETMC Historical Data
         env:
           START_DATE: ${{ inputs.start_date }}
           END_DATE: ${{ inputs.end_date }}
@@ -52,15 +90,43 @@ jobs:
         run: |
           python fetch_tsetmc_history.py
 
-      - name: Check generated files
+      - name: Validate Generated Files
         run: |
+          set -e
+
           test -s output/PortfolioYar_V51_TSETMC_OHLC_2Y.csv
           test -s output/manifest.json
           test -s output/failed_symbols.csv
           test -s output/PortfolioYar_V51_TSETMC_2Y_Package.zip
-          echo "All output files generated successfully."
 
-      - name: Upload historical data
+          echo "All required files exist."
+
+          python - <<'PY'
+          import csv
+          import json
+
+          csv_file = "output/PortfolioYar_V51_TSETMC_OHLC_2Y.csv"
+
+          with open(csv_file, encoding="utf-8-sig", newline="") as f:
+              reader = csv.DictReader(f)
+              required = {"symbol", "date", "open", "high", "low", "close"}
+
+              if not reader.fieldnames or not required.issubset(reader.fieldnames):
+                  raise SystemExit("CSV columns are incompatible with V51.")
+
+              count = sum(1 for _ in reader)
+
+          with open("output/manifest.json", encoding="utf-8") as f:
+              manifest = json.load(f)
+
+          print("CSV rows:", count)
+          print("Manifest loaded successfully.")
+
+          if count == 0:
+              raise SystemExit("ERROR: CSV contains no historical rows.")
+          PY
+
+      - name: Upload V51 Historical Data Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PortfolioYar-V51-TSETMC-2Y
